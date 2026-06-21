@@ -66,7 +66,7 @@ async def dashboard(request: Request):
         separator = "&" if auth_query else "?"
         outbound_query = f"{auth_query}{separator}force=true"
         outbound_action = (
-            f"<form method='post' action='/outbound/potential-leads/call{outbound_query}' style='display:inline'>"
+            f"<form class='dashboard-action-form' data-success-message='Potential lead calls started.' method='post' action='/outbound/potential-leads/call{outbound_query}' style='display:inline'>"
             "<button type='submit' class='rounded-full bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700'>"
             "Call Potential Leads"
             "</button></form>"
@@ -176,7 +176,7 @@ async def dashboard(request: Request):
             action_buttons = (
                 f"<a class='rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50' href='/upload/{lead_id}{auth_query}' target='_blank' rel='noreferrer'>Upload Docs</a>"
                 f"<a class='rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50' href='/retainer/{lead_id}{auth_query}' target='_blank' rel='noreferrer'>Retainer</a>"
-                f"<form method='post' action='/follow-ups/leads/{lead_id}/follow-up{auth_query}' style='display:inline'><button type='submit' class='rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100'>Follow Up Now</button></form>"
+                f"<form class='dashboard-action-form' data-success-message='Follow-up sent.' method='post' action='/follow-ups/leads/{lead_id}/follow-up{auth_query}' style='display:inline'><button type='submit' class='rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100'>Follow Up Now</button></form>"
             )
 
         return f"""
@@ -336,6 +336,50 @@ async def dashboard(request: Request):
         </div>
         <div class="mt-8 grid gap-4">{cards}</div>
     </div>
+    <div id="dashboard-toast" class="fixed bottom-5 right-5 z-50 hidden max-w-sm rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white shadow-xl"></div>
+    <script>
+        const toast = document.getElementById("dashboard-toast");
+        let toastTimer;
+
+        function showToast(message, isError = false) {{
+            toast.textContent = message;
+            toast.className = `fixed bottom-5 right-5 z-50 max-w-sm rounded-lg px-4 py-3 text-sm font-semibold text-white shadow-xl ${{isError ? "bg-rose-700" : "bg-slate-950"}}`;
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {{
+                toast.classList.add("hidden");
+            }}, 3500);
+        }}
+
+        document.querySelectorAll(".dashboard-action-form").forEach((form) => {{
+            form.addEventListener("submit", async (event) => {{
+                event.preventDefault();
+                const button = form.querySelector("button");
+                const originalText = button ? button.textContent : "";
+                if (button) {{
+                    button.disabled = true;
+                    button.textContent = "Sending...";
+                }}
+
+                try {{
+                    const response = await fetch(form.action, {{
+                        method: form.method || "POST",
+                        headers: {{"Accept": "application/json"}},
+                    }});
+                    if (!response.ok) {{
+                        throw new Error("Request failed");
+                    }}
+                    showToast(form.dataset.successMessage || "Sent.");
+                }} catch (error) {{
+                    showToast("Could not complete that action.", true);
+                }} finally {{
+                    if (button) {{
+                        button.disabled = false;
+                        button.textContent = originalText;
+                    }}
+                }}
+            }});
+        }});
+    </script>
 </body>
 </html>
 """
