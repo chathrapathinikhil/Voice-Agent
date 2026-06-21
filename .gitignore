@@ -1,0 +1,11 @@
+.env
+.idea/
+__pycache__/
+*.pyc
+.venv/
+venv/
+app/storage/*.json
+app/storage/*.jsonl
+!app/storage/.gitkeep
+*.log
+app/storage/uploads/
