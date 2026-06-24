@@ -334,7 +334,7 @@ async def read_lead(lead_id: str, request: Request):
 
 @router.get("/upload/{lead_id}", response_class=HTMLResponse)
 async def upload_page(lead_id: str, request: Request):
-    auth_result = _enforce_page_role(request, {"admin", "intake"})
+    auth_result = _enforce_page_role(request, {"admin", "intake", "viewer"})
     if isinstance(auth_result, HTMLResponse):
         return auth_result
     role, token = auth_result
@@ -382,7 +382,7 @@ async def upload_page(lead_id: str, request: Request):
 
 @router.post("/upload/{lead_id}", response_class=HTMLResponse)
 async def upload_document(lead_id: str, request: Request, document_type: str = Form(...), file: UploadFile = File(...)):
-    auth_result = _enforce_page_role(request, {"admin", "intake"})
+    auth_result = _enforce_page_role(request, {"admin", "intake", "viewer"})
     if isinstance(auth_result, HTMLResponse):
         return auth_result
 
@@ -409,6 +409,9 @@ async def upload_document(lead_id: str, request: Request, document_type: str = F
         "filename": stored_file["filename"],
         "path": stored_file["path"],
         "size_bytes": stored_file["size_bytes"],
+        "content_type": content_type,
+        "transport": "internal_upload_page",
+        "uploaded_at": datetime.utcnow().isoformat(),
     })
     upload_event = log_audit_event(
         event_type="document_uploaded",
@@ -703,6 +706,9 @@ async def secure_upload_document(
         "filename": stored_file["filename"],
         "path": stored_file["path"],
         "size_bytes": stored_file["size_bytes"],
+        "content_type": content_type,
+        "transport": "secure_upload_link",
+        "uploaded_at": datetime.utcnow().isoformat(),
     })
     upload_event = log_audit_event(
         event_type="document_uploaded",
@@ -828,6 +834,8 @@ async def secure_upload_token_document(
             "path": stored_file["path"],
             "size_bytes": stored_file["size_bytes"],
             "content_type": pending["content_type"],
+            "transport": "secure_upload_token",
+            "uploaded_at": datetime.utcnow().isoformat(),
             "upload_token_id": token_record.get("id"),
         })
         upload_event = log_audit_event(

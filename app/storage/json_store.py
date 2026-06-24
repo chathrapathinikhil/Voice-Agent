@@ -329,21 +329,24 @@ def save_uploaded_document(lead_id: str, filename: str, content: bytes, content_
     safe_name = filename.replace("/", "_").replace("\\", "_")
 
     if using_supabase():
-        client = _get_supabase_client()
-        object_name = f"{lead_id}/{uuid4().hex}_{safe_name}"
-        client.storage.from_(SUPABASE_STORAGE_BUCKET).upload(
-            path=object_name,
-            file=content,
-            file_options={
-                "content-type": content_type,
-                "upsert": "false",
-            },
-        )
-        return {
-            "filename": safe_name,
-            "path": f"supabase://{SUPABASE_STORAGE_BUCKET}/{object_name}",
-            "size_bytes": len(content),
-        }
+        try:
+            client = _get_supabase_client()
+            object_name = f"{lead_id}/{uuid4().hex}_{safe_name}"
+            client.storage.from_(SUPABASE_STORAGE_BUCKET).upload(
+                path=object_name,
+                file=content,
+                file_options={
+                    "content-type": content_type,
+                    "upsert": "false",
+                },
+            )
+            return {
+                "filename": safe_name,
+                "path": f"supabase://{SUPABASE_STORAGE_BUCKET}/{object_name}",
+                "size_bytes": len(content),
+            }
+        except Exception as exc:
+            print(f"[WARN] Supabase file upload failed: {exc}. Falling back to local storage.")
 
     lead_dir = UPLOAD_DIR / lead_id
     lead_dir.mkdir(parents=True, exist_ok=True)
@@ -354,3 +357,13 @@ def save_uploaded_document(lead_id: str, filename: str, content: bytes, content_
         "path": str(file_path),
         "size_bytes": len(content),
     }
+
+
+def read_stored_document(path: str) -> bytes:
+    if path.startswith("supabase://"):
+        _, storage_path = path.split("supabase://", 1)
+        bucket, object_name = storage_path.split("/", 1)
+        client = _get_supabase_client()
+        return client.storage.from_(bucket).download(object_name)
+
+    return Path(path).read_bytes()

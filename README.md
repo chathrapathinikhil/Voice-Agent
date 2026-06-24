@@ -117,6 +117,8 @@ SUPABASE_STORAGE_BUCKET=lead-documents
 PUBLIC_BASE_URL=https://your-ngrok-url.ngrok-free.app
 UPLOAD_OTP_TTL_MINUTES=10
 UPLOAD_OTP_MAX_ATTEMPTS=5
+ACCESS_CONTROL_ENABLED=true
+ACCESS_CONTROL_TOKENS=admin:replace_admin_token,intake:replace_intake_token,viewer:replace_viewer_token
 APP_NAME=Injury Intake AI
 ```
 
@@ -191,13 +193,13 @@ OUTBOUND_MAX_ATTEMPTS=3
 ### 5. Run FastAPI
 
 ```bash
-uvicorn app.main:app --reload --port 8000
+python -m uvicorn app.main:app --reload --port 8000
 ```
 
 Open:
 
 ```text
-http://localhost:8000
+http://localhost:8000/?role=admin&token=replace_admin_token
 ```
 
 Health check:
@@ -205,6 +207,9 @@ Health check:
 ```text
 http://localhost:8000/health
 ```
+
+If `ACCESS_CONTROL_ENABLED=true`, dashboard and staff actions require a role/token pair from `ACCESS_CONTROL_TOKENS`.
+For local development only, you can set `ACCESS_CONTROL_ENABLED=false` and restart FastAPI to open the dashboard without query parameters.
 
 ## Expose local app with ngrok
 
@@ -325,11 +330,156 @@ You: No.
 
 Then the dashboard should show a strong lead score and case summary.
 
+## How scoring and estimates are calculated
+
+The voice route does not calculate scores directly. Its job is to collect answers,
+save the call session, and then call the analysis service when the intake is done.
+
+The handoff happens in `app/routes/voice.py`:
+
+```python
+analysis = analyze_case_with_ai(analysis_input)
+```
+
+The actual scoring and estimate logic lives in `app/services/ai_service.py`.
+
+### Voice intake analysis flow
+
+1. The caller answers each intake question by voice.
+2. Twilio sends the speech transcript to `/voice/gather`.
+3. `voice.py` stores each answer in the session.
+4. When the final question is answered, `_finalize_completed_intake()` runs in the background.
+5. The first three answers are treated as contact identity fields and are skipped for case analysis when possible.
+6. `analyze_case_with_ai()` analyzes the accident, injuries, treatment, liability, documents, and representation status.
+7. The result is saved into the lead as `analysis`.
+8. The dashboard reads that `analysis` object and displays the score, qualification, settlement estimate, cost estimate, and case summary.
+
+### AI mode vs fallback mode
+
+The app supports two analysis modes:
+
+- **Gemini mode:** If `GEMINI_API_KEY` is configured, Gemini receives the caller answers and returns structured JSON.
+- **Fallback mode:** If no Gemini key is configured, the app uses deterministic rule-based scoring so the demo still works.
+
+Both modes return the same core fields:
+
+```json
+{
+  "qualification_status": "Qualified",
+  "lead_score": 95,
+  "settlement_estimate_low": 28500,
+  "settlement_estimate_high": 85500,
+  "cost_estimate_low": 1150,
+  "cost_estimate_high": 5200,
+  "cost_estimate_notes": "Medical record and bill collection likely needed.",
+  "score_breakdown": {},
+  "score_reasons": []
+}
+```
+
+### Lead score
+
+Fallback scoring starts every case at **20 points**.
+
+The score is then adjusted based on keywords found in the caller's answers:
+
+| Signal | Keywords/examples | Score impact |
+| --- | --- | --- |
+| Medical treatment | hospital, urgent care, doctor, therapy, ambulance, ER | +20 |
+| Injury severity | injured, pain, back, neck, broken, fracture, head, shoulder | +25 |
+| Liability clarity | rear-ended, hit me, their fault, red light, stop sign, slip, fall | +20 |
+| Police or incident report | police, report, incident | +10 |
+| Already represented | attorney, lawyer, represented | -35 |
+
+After adjustments, the score is clamped between **0 and 100**.
+
+Qualification status is assigned from the final score:
+
+| Score range | Status |
+| --- | --- |
+| 75-100 | Qualified |
+| 45-74 | Maybe Qualified |
+| 0-44 | Not Qualified |
+
+### Settlement estimate
+
+The fallback settlement estimate is intentionally simple for demo purposes:
+
+```text
+settlement_estimate_low = lead_score * 300
+settlement_estimate_high = lead_score * 900
+```
+
+Example:
+
+```text
+Lead score: 95
+Low estimate: 95 * 300 = $28,500
+High estimate: 95 * 900 = $85,500
+```
+
+This is only a rough internal demo estimate. It is not legal advice and should not be shown as a guaranteed case value.
+
+### Case cost estimate
+
+The cost estimate is different from the settlement estimate.
+
+It estimates likely internal or pre-litigation case costs, such as document retrieval,
+medical record collection, police report retrieval, records processing, investigation,
+and possible expert review. It does **not** estimate client medical bills or attorney fees.
+
+Fallback cost estimation starts with a base range:
+
+```text
+cost_estimate_low = $250
+cost_estimate_high = $900
+```
+
+Then the app adds likely cost drivers:
+
+| Cost driver | Keywords/examples | Low impact | High impact |
+| --- | --- | ---: | ---: |
+| Medical records/bills | hospital, urgent care, doctor, therapy, ambulance, ER | +$500 | +$2,500 |
+| Police or incident report | police, report, incident | +$150 | +$600 |
+| Vehicle/repair records | repair, vehicle, car, truck, auto, accident | +$250 | +$1,200 |
+| Higher injury severity | severe, surgery, fracture, broken, head, concussion | +$1,000 | +$5,000 |
+
+Example:
+
+```text
+Caller says:
+"I was rear-ended, went to urgent care for neck pain, and have a police report and repair estimate."
+
+Base cost: $250 - $900
+Medical records: +$500 - +$2,500
+Police report: +$150 - +$600
+Vehicle/repair records: +$250 - +$1,200
+
+Final cost estimate: $1,150 - $5,200
+```
+
+### Missing documents
+
+The fallback analyzer also flags missing documents based on what the caller did or did not mention:
+
+| Missing document | Added when |
+| --- | --- |
+| Police or incident report | The answers do not mention police or report |
+| Accident photos | The answers do not mention photo, pictures, or image |
+| Medical bills or treatment records | The answers do not mention bill, medical, or hospital |
+| Insurance information | The answers do not mention insurance |
+
+Uploaded documents are stored on the lead in the `documents` list and displayed in the dashboard under **Uploaded Documents**.
+
+Viewers sign demo retainers/LORs from the dashboard with **Sign LOR**.
+Signing updates the lead status to **Retainer Signed** and generates a PDF stored on the lead as `retainer_pdf`.
+After signing, the dashboard shows a **Download Signed LOR** button for `admin`, `intake`, and `viewer` roles.
+
 ## Important notes
 
 - Do not put Twilio or Gemini keys in frontend code.
 - This project stores lead/session data in Supabase when `STORAGE_BACKEND=supabase`.
-- Settlement estimate is only a rough internal demo estimate.
+- Settlement and cost estimates are rough internal demo estimates.
 - Real legal retainers must be reviewed by a licensed attorney.
 
 ## Next upgrades

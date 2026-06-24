@@ -60,9 +60,14 @@ async def dashboard(request: Request):
     role = (request.headers.get("X-User-Role") or request.query_params.get("role") or "").strip()
     token = (request.headers.get("X-Access-Token") or request.query_params.get("token") or "").strip()
     auth_query = f"?role={quote(role)}&token={quote(token)}" if role and token else ""
-    can_manage_documents = role.lower() in {"admin", "intake"}
+    role_name = role.lower()
+    can_upload_documents = role_name in {"admin", "intake", "viewer"}
+    can_manage_followups = role_name in {"admin", "intake"}
+    can_sign_retainer = role_name == "viewer"
+    can_download_retainer = role_name in {"admin", "intake", "viewer"}
+    can_manage_outbound = role_name in {"admin", "intake"}
     outbound_action = ""
-    if can_manage_documents:
+    if can_manage_outbound:
         separator = "&" if auth_query else "?"
         outbound_query = f"{auth_query}{separator}force=true"
         outbound_action = (
@@ -107,6 +112,62 @@ async def dashboard(request: Request):
         except Exception:
             return esc(text)
 
+    def format_money(value: object) -> str:
+        try:
+            amount = int(float(value or 0))
+        except Exception:
+            amount = 0
+        if amount <= 0:
+            return "-"
+        return f"${amount:,}"
+
+    def format_file_size(size_bytes: object) -> str:
+        try:
+            size = max(0, int(size_bytes or 0))
+        except Exception:
+            size = 0
+        if size >= 1024 * 1024:
+            return f"{size / (1024 * 1024):.1f} MB"
+        if size >= 1024:
+            return f"{size / 1024:.1f} KB"
+        return f"{size} B"
+
+    def _documents_html(lead: dict, esc_fn, fmt_size) -> str:
+        documents = lead.get("documents") or []
+        if not documents:
+            return (
+                "<details class='rounded-xl border border-slate-200 bg-white p-4'>"
+                "<summary class='cursor-pointer list-none font-semibold text-slate-900'>Uploaded Documents</summary>"
+                "<p class='mt-3 text-sm text-slate-600'>No documents uploaded yet.</p>"
+                "</details>"
+            )
+
+        items_html = ""
+        for doc in documents:
+            document_type = esc_fn(doc.get("document_type") or "Document")
+            filename = esc_fn(doc.get("filename") or "Unnamed file")
+            content_type = esc_fn(doc.get("content_type") or "-")
+            transport = esc_fn(doc.get("transport") or "upload")
+            size = esc_fn(fmt_size(doc.get("size_bytes")))
+            uploaded_at = esc_fn(format_timestamp(doc.get("uploaded_at"))) if doc.get("uploaded_at") else "-"
+            items_html += (
+                "<div class='rounded-lg border border-slate-100 bg-slate-50 px-3 py-2'>"
+                f"<div class='flex flex-wrap items-center justify-between gap-2'>"
+                f"<p class='font-semibold text-slate-900'>{document_type}</p>"
+                f"<span class='rounded-full bg-white px-2 py-0.5 text-xs font-medium text-slate-600'>{size}</span>"
+                "</div>"
+                f"<p class='mt-1 break-all text-sm text-slate-700'>{filename}</p>"
+                f"<p class='mt-1 text-xs text-slate-500'>Type: {content_type} &bull; Source: {transport} &bull; Uploaded: {uploaded_at}</p>"
+                "</div>"
+            )
+
+        return (
+            "<details class='rounded-xl border border-slate-200 bg-white p-4' open>"
+            f"<summary class='cursor-pointer list-none font-semibold text-slate-900'>Uploaded Documents ({len(documents)})</summary>"
+            f"<div class='mt-3 grid gap-2 md:grid-cols-2'>{items_html}</div>"
+            "</details>"
+        )
+
     def _follow_up_timeline_html(group: list, esc_fn, fmt_ts) -> str:
         _status_style = {
             "pending": ("bg-amber-100 text-amber-800", "Pending"),
@@ -144,12 +205,30 @@ async def dashboard(request: Request):
             "</details>"
         )
 
-    def _record_detail_html(record: dict, lead: dict, lead_id: str, esc_fn, fmt_duration, fmt_timestamp, tone_fn, can_manage_documents: bool, auth_query: str) -> str:
+    def _record_detail_html(
+        record: dict,
+        lead: dict,
+        lead_id: str,
+        esc_fn,
+        fmt_duration,
+        fmt_timestamp,
+        tone_fn,
+        can_upload_documents: bool,
+        can_manage_followups: bool,
+        can_sign_retainer: bool,
+        can_download_retainer: bool,
+        auth_query: str,
+    ) -> str:
         analysis = record.get("analysis") or {}
-        status = esc_fn(record.get("status") or lead.get("status") or "New")
+        status = esc_fn(lead.get("status") if lead.get("retainer_signed") else (record.get("status") or lead.get("status") or "New"))
         qualification = esc_fn(analysis.get("qualification_status") or "Unscored")
         score = esc_fn(analysis.get("lead_score", "-"))
         summary = esc_fn(analysis.get("case_summary") or "No case summary available.")
+        settlement_low = format_money(analysis.get("settlement_estimate_low"))
+        settlement_high = format_money(analysis.get("settlement_estimate_high"))
+        cost_low = format_money(analysis.get("cost_estimate_low"))
+        cost_high = format_money(analysis.get("cost_estimate_high"))
+        cost_notes = esc_fn(analysis.get("cost_estimate_notes") or "No cost estimate notes available.")
         called_at = esc_fn(fmt_timestamp(record.get("called_at") or lead.get("created_at")))
         completed_at = esc_fn(fmt_timestamp(record.get("completed_at") or lead.get("updated_at")))
         call_duration = fmt_duration(record.get("call_duration_seconds", 0))
@@ -172,10 +251,20 @@ async def dashboard(request: Request):
             answers_html += f"<div class='rounded-lg bg-slate-50 p-3'><p class='font-medium text-slate-900'>{q}</p><p class='mt-1 text-slate-700'>{a}</p></div>"
 
         action_buttons = ""
-        if can_manage_documents:
-            action_buttons = (
+        if can_upload_documents:
+            action_buttons += (
                 f"<a class='rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50' href='/upload/{lead_id}{auth_query}' target='_blank' rel='noreferrer'>Upload Docs</a>"
-                f"<a class='rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50' href='/retainer/{lead_id}{auth_query}' target='_blank' rel='noreferrer'>Retainer</a>"
+            )
+        if can_sign_retainer and not lead.get("retainer_signed"):
+            action_buttons += (
+                f"<a class='rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50' href='/retainer/{lead_id}{auth_query}' target='_blank' rel='noreferrer'>Sign LOR</a>"
+            )
+        if can_download_retainer and lead.get("retainer_signed"):
+            action_buttons += (
+                f"<a class='rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-100' href='/retainer/{lead_id}/download{auth_query}'>Download Signed LOR</a>"
+            )
+        if can_manage_followups:
+            action_buttons += (
                 f"<form class='dashboard-action-form' data-success-message='Follow-up sent.' method='post' action='/follow-ups/leads/{lead_id}/follow-up{auth_query}' style='display:inline'><button type='submit' class='rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100'>Follow Up Now</button></form>"
             )
 
@@ -195,6 +284,21 @@ async def dashboard(request: Request):
                     <summary class="cursor-pointer list-none font-semibold text-slate-900">Case Summary</summary>
                     <p class="mt-2 leading-relaxed text-slate-700">{summary}</p>
                 </details>
+                <details class="rounded-xl border border-slate-200 bg-white p-4" open>
+                    <summary class="cursor-pointer list-none font-semibold text-slate-900">Estimates</summary>
+                    <div class="mt-3 grid gap-2 md:grid-cols-2">
+                        <div class="rounded-lg bg-emerald-50 px-3 py-2">
+                            <p class="text-xs font-medium uppercase text-emerald-700">Settlement Estimate</p>
+                            <p class="mt-1 text-lg font-semibold text-emerald-950">{settlement_low} - {settlement_high}</p>
+                        </div>
+                        <div class="rounded-lg bg-amber-50 px-3 py-2">
+                            <p class="text-xs font-medium uppercase text-amber-700">Estimated Case Costs</p>
+                            <p class="mt-1 text-lg font-semibold text-amber-950">{cost_low} - {cost_high}</p>
+                        </div>
+                    </div>
+                    <p class="mt-3 text-sm leading-relaxed text-slate-700">{cost_notes}</p>
+                </details>
+                {_documents_html(lead, esc_fn, format_file_size)}
                 <details class="rounded-xl border border-slate-200 bg-white p-4">
                     <summary class="cursor-pointer list-none font-semibold text-slate-900">Intake Answers</summary>
                     <div class="mt-3 space-y-3">{answers_html or '<p class="text-slate-600">No answers recorded.</p>'}</div>
@@ -263,7 +367,10 @@ async def dashboard(request: Request):
                     format_duration,
                     format_timestamp,
                     tone_for_score,
-                    can_manage_documents,
+                    can_upload_documents,
+                    can_manage_followups,
+                    can_sign_retainer,
+                    can_download_retainer,
                     auth_query,
                 )
                 for item in all_entries
@@ -283,7 +390,7 @@ async def dashboard(request: Request):
                 </div>
             </summary>
             <div class="mt-4 space-y-3">
-                {_follow_up_timeline_html(group, esc, format_timestamp)}
+                {_follow_up_timeline_html(group, esc, format_timestamp) if can_manage_followups else ""}
                 <div class="space-y-3">{entry_cards}</div>
             </div>
         </details>
